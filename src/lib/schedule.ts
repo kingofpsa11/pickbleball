@@ -22,6 +22,11 @@ export const pairingChoices: { id: PairingMode; label: string; detail: string }[
     label: 'Random từ 2 đội',
     detail: 'Chia sẵn Đội 1 và Đội 2. Mỗi đôi trên sân gồm một người Đội 1 và một người Đội 2.',
   },
+  {
+    id: 'split-all',
+    label: 'Đủ cặp với đội kia',
+    detail: 'Chia sẵn Đội 1 và Đội 2. Mỗi trận ghép ngẫu nhiên một người mỗi đội. Mỗi người được ghép ít nhất một lần với từng người ở đội còn lại.',
+  },
 ]
 
 export function pairingLabel(mode: PairingMode) {
@@ -465,6 +470,180 @@ export function buildSplitTeamSchedule(options: {
     teams,
     fixtures,
     `Mỗi đôi trên sân gồm một người mỗi đội. Mỗi người đánh ${each} trận. Người vừa đánh được nghỉ khi còn người khác.`,
+    newId,
+  )
+}
+
+function factorPairs(size: number, random: () => number) {
+  const rounds = shuffle(
+    Array.from({ length: size }, (_, index) => index),
+    random,
+  )
+  if (size % 2 === 1) rounds.push(rounds[0])
+  const pairs: [number, number][] = []
+  for (let index = 0; index < rounds.length; index += 2) pairs.push([rounds[index], rounds[index + 1]])
+  const duplicate = pairs.findIndex(([left, right]) => left === right)
+  if (duplicate >= 0) {
+    const other = (duplicate + 1) % pairs.length
+    const displaced = pairs[duplicate][1]
+    pairs[duplicate][1] = pairs[other][0]
+    pairs[other][0] = displaced
+  }
+  return pairs
+}
+
+function unionCycles(round: number, other: number, size: number) {
+  const seen = new Array<boolean>(size).fill(false)
+  const cycles: [number, number][][] = []
+  for (let start = 0; start < size; start += 1) {
+    if (seen[start]) continue
+    const edges: [number, number][] = []
+    let index = start
+    let guard = 0
+    do {
+      seen[index] = true
+      const partner = (index + round) % size
+      edges.push([index, partner])
+      const back = (partner - other + size) % size
+      edges.push([back, partner])
+      index = back
+      guard += 1
+    } while (index !== start && guard <= size)
+    cycles.push(edges)
+  }
+  return cycles
+}
+
+function threePersonMatches(sideA: string[], sideB: string[]) {
+  const template: [[number, number], [number, number]][] = [
+    [[1, 1], [2, 2]],
+    [[0, 0], [2, 2]],
+    [[0, 0], [1, 1]],
+    [[1, 2], [2, 1]],
+    [[0, 2], [2, 0]],
+    [[0, 1], [1, 0]],
+  ]
+  return template.map(([left, right]) => ({
+    a: [sideA[left[0]], sideB[left[1]]] as [string, string],
+    b: [sideA[right[0]], sideB[right[1]]] as [string, string],
+  }))
+}
+
+function crossMatches(sideA: string[], sideB: string[], random: () => number) {
+  const matches: { a: [string, string]; b: [string, string] }[] = []
+  for (const [round, other] of factorPairs(sideA.length, random)) {
+    for (const cycle of unionCycles(round, other, sideA.length)) {
+      const half = cycle.length / 2
+      for (let index = 0; index < half; index += 1) {
+        const left = cycle[index]
+        const right = cycle[index + half]
+        matches.push({
+          a: [sideA[left[0]], sideB[left[1]]],
+          b: [sideA[right[0]], sideB[right[1]]],
+        })
+      }
+    }
+  }
+  return matches
+}
+
+function scheduleCrossMatches(matches: { a: [string, string]; b: [string, string] }[]) {
+  const remaining = matches.map((match) => ({ ...match, players: [...match.a, ...match.b] }))
+  const ids = [...new Set(remaining.flatMap((match) => match.players))]
+  const last = new Map(ids.map((id) => [id, -99]))
+  const streak = new Map(ids.map((id) => [id, 0]))
+  const played = new Map(ids.map((id) => [id, 0]))
+  const placed: { a: [string, string]; b: [string, string]; slot: number; court: number }[] = []
+  let slot = 0
+  while (remaining.length > 0) {
+    const still = new Set(remaining.flatMap((match) => match.players))
+    let chosen = [remaining[0]]
+    let bestScore = Number.NEGATIVE_INFINITY
+    const scoreSet = (set: typeof remaining) => {
+      const used = set.flatMap((match) => match.players)
+      if (new Set(used).size !== used.length) return Number.NEGATIVE_INFINITY
+      if (set.length > 1 && used.length === still.size) return Number.NEGATIVE_INFINITY
+      let score = set.length * 30
+      for (const id of used) {
+        const rest = slot - (last.get(id) ?? -99)
+        const run = streak.get(id) ?? 0
+        score += Math.min(rest, 6) * 20
+        score -= (played.get(id) ?? 0) * 3
+        if (rest === 1) score -= 80 + run * 120
+      }
+      return score
+    }
+    for (let left = 0; left < remaining.length; left += 1) {
+      const one = scoreSet([remaining[left]])
+      if (one > bestScore) {
+        bestScore = one
+        chosen = [remaining[left]]
+      }
+      for (let right = left + 1; right < remaining.length; right += 1) {
+        const two = scoreSet([remaining[left], remaining[right]])
+        if (two > bestScore) {
+          bestScore = two
+          chosen = [remaining[left], remaining[right]]
+        }
+      }
+    }
+    const used = new Set(chosen.flatMap((match) => match.players))
+    for (const match of chosen) {
+      const index = remaining.indexOf(match)
+      if (index >= 0) remaining.splice(index, 1)
+    }
+    chosen.forEach((match, court) => {
+      placed.push({ a: match.a, b: match.b, slot, court })
+      for (const id of match.players) {
+        const gap = slot - (last.get(id) ?? -99)
+        streak.set(id, gap > 1 ? 1 : (streak.get(id) ?? 0) + 1)
+        last.set(id, slot)
+        played.set(id, (played.get(id) ?? 0) + 1)
+      }
+    })
+    for (const id of ids) if (!used.has(id)) streak.set(id, 0)
+    slot += 1
+  }
+  return placed
+}
+
+export function buildCrossSquadSchedule(options: {
+  tournamentId: string
+  players: { id: string; name: string; squad: 1 | 2 }[]
+  startDate: string
+  newId?: () => string
+  random?: () => number
+}): Draw {
+  const newId = options.newId ?? (() => crypto.randomUUID())
+  const random = options.random ?? Math.random
+  const names = new Map(options.players.map((player) => [player.id, player.name]))
+  const sideA = shuffle(
+    options.players.filter((player) => player.squad === 1).map((player) => player.id),
+    random,
+  )
+  const sideB = shuffle(
+    options.players.filter((player) => player.squad === 2).map((player) => player.id),
+    random,
+  )
+  const rounds =
+    sideA.length === 3
+      ? threePersonMatches(sideA, sideB).map((match, slot) => ({ ...match, slot, court: 0 }))
+      : scheduleCrossMatches(crossMatches(sideA, sideB, random))
+  const teams: Team[] = []
+  const fixtures: { a: string; b: string; slot: number; court: number }[] = []
+  for (const round of rounds) {
+    const home = teamOf(options.tournamentId, round.a, names, newId)
+    const away = teamOf(options.tournamentId, round.b, names, newId)
+    teams.push(home, away)
+    fixtures.push({ a: home.id, b: away.id, slot: round.slot, court: round.court })
+  }
+  const each = sideA.length % 2 === 0 ? sideA.length : sideA.length + 1
+  return pack(
+    options.tournamentId,
+    options.startDate,
+    teams,
+    fixtures,
+    `Mỗi người được ghép với từng người ở đội kia và đánh ${each} trận. Người vừa đánh được nghỉ khi còn người khác.`,
     newId,
   )
 }

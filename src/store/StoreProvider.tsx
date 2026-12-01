@@ -4,8 +4,8 @@ import { SEED } from '../data/seed.ts'
 import { fetchRevision, fetchSession, fetchState } from '../lib/api.ts'
 import { organizerSignedIn, setAuthMode, watchOrganizerAuth } from '../lib/auth.ts'
 import { buildDraw, championPlan, startBlockReason } from '../lib/draw.ts'
-import { buildPairSchedule, buildRandomFixedSchedule, buildRotatingSchedule, buildSplitTeamSchedule, rosterBlockReason } from '../lib/schedule.ts'
-import { cleanSets, normalizeData, pairTitle, statusFromSets, teamsAlreadyMeet } from '../lib/results.ts'
+import { buildCrossSquadSchedule, buildPairSchedule, buildRandomFixedSchedule, buildRotatingSchedule, buildSplitTeamSchedule, rosterBlockReason } from '../lib/schedule.ts'
+import { cleanSets, normalizeData, pairTitle, statusFromSets, teamsAlreadyMeet, usesSquads } from '../lib/results.ts'
 import type { StoreData, TournamentConfig } from '../types.ts'
 import { TournamentContext } from './context.ts'
 import type { MatchPatch, MemberInput, NewMatchInput, NewPairInput, NewTournamentInput, StoreApi } from './context.ts'
@@ -627,14 +627,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           seen.add(right)
         }
       }
-      if (input.pairingMode === 'split-random') {
+      if (usesSquads(input.pairingMode)) {
         if (input.squads.length !== names.length || input.squads.some((squad) => squad !== 0 && squad !== 1 && squad !== 2)) {
           return 'Cách chia đội không hợp lệ.'
         }
       }
       if (!data.tournaments.some((item) => item.id === tournamentId)) return 'Không tìm thấy giải.'
       const players = names.map((name, index) => {
-        const squad = input.pairingMode === 'split-random' ? input.squads[index] : 0
+        const squad = usesSquads(input.pairingMode) ? input.squads[index] : 0
         return {
           id: crypto.randomUUID(),
           tournamentId,
@@ -693,29 +693,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       const sideA = players.filter((player) => player.squad === 1)
       const sideB = players.filter((player) => player.squad === 2)
-      if (tournament.pairingMode === 'split-random') {
+      if (usesSquads(tournament.pairingMode)) {
         const unassigned = players.filter((player) => player.squad !== 1 && player.squad !== 2)
         if (unassigned.length === players.length) return 'Chưa có thành viên nào được chia đội. Hãy chia ở tab Thành viên.'
         if (unassigned.length > 0) return 'Hãy chia hết mọi người vào Đội 1 hoặc Đội 2 ở tab Thành viên.'
         if (sideA.length !== sideB.length) return 'Hai đội cần bằng số người.'
         if (sideA.length < 2) return 'Mỗi đội cần ít nhất 2 người.'
       }
+      const squadPlayers = [...sideA, ...sideB].flatMap((player) =>
+        player.squad === 1 || player.squad === 2 ? [{ id: player.id, name: player.name, squad: player.squad }] : [],
+      )
       const draw =
         tournament.pairingMode === 'fixed'
           ? buildPairSchedule({ tournamentId, teams: storedTeams, startDate: tournament.startDate })
           : tournament.pairingMode === 'random-match'
             ? buildRotatingSchedule({ tournamentId, players, startDate: tournament.startDate })
             : tournament.pairingMode === 'split-random'
-              ? buildSplitTeamSchedule({
-                  tournamentId,
-                  players: [...sideA, ...sideB].map((player) => ({
-                    id: player.id,
-                    name: player.name,
-                    squad: player.squad === 1 ? 1 : 2,
-                  })),
-                  startDate: tournament.startDate,
-                })
-              : buildRandomFixedSchedule({ tournamentId, players, startDate: tournament.startDate })
+              ? buildSplitTeamSchedule({ tournamentId, players: squadPlayers, startDate: tournament.startDate })
+              : tournament.pairingMode === 'split-all'
+                ? buildCrossSquadSchedule({ tournamentId, players: squadPlayers, startDate: tournament.startDate })
+                : buildRandomFixedSchedule({ tournamentId, players, startDate: tournament.startDate })
       commit(
         (current) => {
           if (!current.tournaments.some((item) => item.id === tournamentId)) return current

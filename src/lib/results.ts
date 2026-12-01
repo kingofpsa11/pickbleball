@@ -11,10 +11,14 @@ import type {
   TournamentConfig,
 } from '../types.ts'
 
-const pairingModes = new Set<PairingMode>(['fixed', 'random-match', 'random-fixed', 'split-random'])
+const pairingModes = new Set<PairingMode>(['fixed', 'random-match', 'random-fixed', 'split-random', 'split-all'])
 
 export function pairingModeOf(value: unknown): PairingMode {
   return pairingModes.has(value as PairingMode) ? (value as PairingMode) : 'random-fixed'
+}
+
+export function usesSquads(mode: PairingMode) {
+  return mode === 'split-random' || mode === 'split-all'
 }
 
 export const RANKING_LABEL: Record<RankingKey, string> = {
@@ -284,7 +288,14 @@ export function teamsAlreadyMeet(tournamentId: string, teamAId: string, teamBId:
 export function tournamentChampion(tournamentId: string, data: StoreData): { name: string } | null {
   const tournament = data.tournaments.find((item) => item.id === tournamentId)
   const matches = data.matches.filter((match) => match.tournamentId === tournamentId)
-  if (tournament?.pairingMode === 'random-match' || tournament?.pairingMode === 'split-random') {
+  if (tournament && usesSquads(tournament.pairingMode)) {
+    if (matches.length === 0 || matches.some((match) => match.status !== 'finished')) return null
+    const table = standingsForPairs(tournamentId, data)
+    const top = table[0]
+    if (!top || (table[1] && table[1].rank === top.rank)) return null
+    return { name: pairStandingName(top.teamId, data) }
+  }
+  if (tournament?.pairingMode === 'random-match') {
     if (matches.length === 0 || matches.some((match) => match.status !== 'finished')) return null
     const table = standingsForPlayers(tournamentId, data)
     const top = table[0]
@@ -417,6 +428,104 @@ export function standingsForGroup(groupId: string, data: StoreData) {
   }
 }
 
+function pairKey(ids: string[]) {
+  if (ids.length !== 2) return ''
+  return [...ids].sort().join('|')
+}
+
+export function pairStandingName(key: string, data: StoreData) {
+  const players = key
+    .split('|')
+    .map((id) => data.players.find((player) => player.id === id))
+    .filter((player): player is Player => Boolean(player))
+  const ordered = [...players].sort((a, b) => (a.squad ?? 9) - (b.squad ?? 9) || a.name.localeCompare(b.name, 'vi'))
+  return ordered.map((player) => player.name).join(' / ') || 'Đôi'
+}
+
+function pairHeadToHead(keyA: string, keyB: string, matches: Match[], data: StoreData) {
+  let aWins = 0
+  let bWins = 0
+  for (const match of matches) {
+    const sides = getSides(match, data)
+    const left = pairKey(playersOnSide(sides.sideA.teamId, data))
+    const right = pairKey(playersOnSide(sides.sideB.teamId, data))
+    if (!left || !right || keyA === keyB) continue
+    if (!((left === keyA && right === keyB) || (left === keyB && right === keyA))) continue
+    const winner = winnerTeamId(match, data)
+    if (!winner) continue
+    const winnerKey = winner === sides.sideA.teamId ? left : right
+    if (winnerKey === keyA) aWins += 1
+    else bWins += 1
+  }
+  return bWins - aWins
+}
+
+export function standingsForPairs(tournamentId: string, data: StoreData) {
+  const tournament = data.tournaments.find((item) => item.id === tournamentId)
+  if (!tournament) return []
+  const rows = new Map<string, StandingRow>()
+  const matches = data.matches.filter((match) => match.tournamentId === tournamentId)
+  for (const match of matches) {
+    const sides = getSides(match, data)
+    for (const teamId of [sides.sideA.teamId, sides.sideB.teamId]) {
+      const key = pairKey(playersOnSide(teamId, data))
+      if (key && !rows.has(key)) rows.set(key, emptyRow(key))
+    }
+  }
+  const finished = matches.filter((match) => match.status === 'finished')
+  for (const match of finished) {
+    const sides = getSides(match, data)
+    const keyA = pairKey(playersOnSide(sides.sideA.teamId, data))
+    const keyB = pairKey(playersOnSide(sides.sideB.teamId, data))
+    const rowA = rows.get(keyA)
+    const rowB = rows.get(keyB)
+    const winner = winnerTeamId(match, data)
+    if (!rowA || !rowB || !winner) continue
+    const aWon = winner === sides.sideA.teamId
+    const forfeitedA = match.forfeit === 'A'
+    const forfeitedB = match.forfeit === 'B'
+    const scoreA = match.sets.reduce((sum, set) => sum + set.a, 0)
+    const scoreB = match.sets.reduce((sum, set) => sum + set.b, 0)
+    const give = (row: StandingRow, won: boolean, forfeited: boolean, scored: number, conceded: number) => {
+      row.played += 1
+      row.wins += won ? 1 : 0
+      row.losses += won ? 0 : 1
+      row.forfeits += forfeited ? 1 : 0
+      row.points += forfeited
+        ? tournament.config.pointsForForfeit
+        : won
+          ? tournament.config.pointsForWin
+          : tournament.config.pointsForLoss
+      row.pointsWon += scored
+      row.pointsLost += conceded
+      row.setsWon += won ? 1 : 0
+      row.setsLost += won ? 0 : 1
+    }
+    give(rowA, aWon, forfeitedA, forfeitedA || forfeitedB ? 0 : scoreA, forfeitedA || forfeitedB ? 0 : scoreB)
+    give(rowB, !aWon, forfeitedB, forfeitedA || forfeitedB ? 0 : scoreB, forfeitedA || forfeitedB ? 0 : scoreA)
+  }
+  const sorted = [...rows.values()].sort((a, b) => {
+    for (const key of tournament.config.ranking) {
+      const delta = key === 'h2h' ? pairHeadToHead(a.teamId, b.teamId, finished, data) : criterionDelta(key, a, b, finished, data)
+      if (delta !== 0) return delta
+    }
+    return pairStandingName(a.teamId, data).localeCompare(pairStandingName(b.teamId, data), 'vi')
+  })
+  sorted.forEach((row, index) => {
+    if (index === 0) {
+      row.rank = 1
+      return
+    }
+    const previous = sorted[index - 1]
+    const tied = tournament.config.ranking.every((key) => {
+      const delta = key === 'h2h' ? pairHeadToHead(previous.teamId, row.teamId, finished, data) : criterionDelta(key, previous, row, finished, data)
+      return delta === 0
+    })
+    row.rank = tied ? previous.rank : index + 1
+  })
+  return sorted
+}
+
 function playersOnSide(teamId: string | null, data: StoreData) {
   if (!teamId) return []
   return data.teams.find((team) => team.id === teamId)?.playerIds ?? []
@@ -518,14 +627,16 @@ export function formatSummary(config: TournamentConfig) {
 export function rulesLines(config: TournamentConfig, pairingMode: PairingMode = 'random-fixed') {
   const finish = config.winByTwo === false ? `chạm ${config.pointsPerSet} là thắng` : `đến ${config.pointsPerSet}, cần hơn đối thủ 2 điểm`
   const format =
-    pairingMode === 'split-random'
-      ? `Mỗi đôi trên sân gồm một người Đội 1 và một người Đội 2. Set ${finish}. Điểm tính cho từng người.`
-      : pairingMode === 'random-match'
-        ? `Mỗi trận ghép cặp mới. Set ${finish}. Điểm tính cho từng người.`
-        : config.setsToWin <= 1
-          ? `Mỗi đôi chỉ gặp nhau một set. Set ${finish}.`
-          : `Thắng ${config.setsToWin} set thì thắng trận (tối đa ${config.setsToWin * 2 - 1} set). Mỗi set ${finish}.`
-  const subject = pairingMode === 'random-match' || pairingMode === 'split-random' ? 'Người' : 'Đôi'
+    pairingMode === 'split-all'
+      ? `Mỗi trận ghép một người Đội 1 với một người Đội 2. Mỗi người được ghép với từng người ở đội kia. Set ${finish}. Điểm tính cho từng đôi.`
+      : pairingMode === 'split-random'
+        ? `Mỗi đôi trên sân gồm một người Đội 1 và một người Đội 2. Set ${finish}. Điểm tính cho từng đôi.`
+        : pairingMode === 'random-match'
+          ? `Mỗi trận ghép cặp mới. Set ${finish}. Điểm tính cho từng người.`
+          : config.setsToWin <= 1
+            ? `Mỗi đôi chỉ gặp nhau một set. Set ${finish}.`
+            : `Thắng ${config.setsToWin} set thì thắng trận (tối đa ${config.setsToWin * 2 - 1} set). Mỗi set ${finish}.`
+  const subject = pairingMode === 'random-match' ? 'Người' : 'Đôi'
   return [
     `Thắng ${config.pointsForWin} điểm, thua ${config.pointsForLoss} điểm, bỏ cuộc ${config.pointsForForfeit} điểm.`,
     `${subject} có tổng điểm cao hơn thì xếp trên.`,

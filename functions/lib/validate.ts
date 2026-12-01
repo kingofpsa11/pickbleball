@@ -50,7 +50,8 @@ export function validateStore(data: StoreData) {
       tournament.pairingMode !== 'fixed' &&
       tournament.pairingMode !== 'random-match' &&
       tournament.pairingMode !== 'random-fixed' &&
-      tournament.pairingMode !== 'split-random'
+      tournament.pairingMode !== 'split-random' &&
+      tournament.pairingMode !== 'split-all'
     ) {
       return 'Thể thức ghép đôi không hợp lệ.'
     }

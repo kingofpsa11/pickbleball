@@ -1,6 +1,6 @@
 export type TournamentStatus = 'upcoming' | 'live' | 'finished'
 
-export type PairingMode = 'fixed' | 'random-match' | 'random-fixed' | 'split-random'
+export type PairingMode = 'fixed' | 'random-match' | 'random-fixed' | 'split-random' | 'split-all'
 
 export type MatchStatus = 'scheduled' | 'live' | 'finished'
 

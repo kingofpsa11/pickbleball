@@ -6,7 +6,7 @@ import { Standings } from '../components/Standings.tsx'
 import { SectionTabs, SiteHeader, fieldClass } from '../components/ui.tsx'
 import type { TabItem } from '../components/ui.tsx'
 import { organizerSignedIn } from '../lib/auth.ts'
-import { canEnterScore, firstUnfinishedMatch, formatSummary, viewMatch } from '../lib/results.ts'
+import { canEnterScore, firstUnfinishedMatch, formatSummary, usesSquads, viewMatch } from '../lib/results.ts'
 import { pairingChoices, pairingLabel } from '../lib/schedule.ts'
 import { useTournamentStore } from '../store/context.ts'
 import type { PairingMode, Tournament } from '../types.ts'
@@ -459,7 +459,7 @@ function MembersForm({ tournament }: { tournament: Tournament }) {
               }
               required
             />
-            {tournament.pairingMode === 'split-random' ? (
+            {usesSquads(tournament.pairingMode) ? (
               <div className="flex shrink-0 gap-1">
                 {([1, 2] as const).map((squad) => (
                   <button
@@ -498,10 +498,14 @@ function MembersForm({ tournament }: { tournament: Tournament }) {
       >
         Thêm tên
       </button>
-      {tournament.pairingMode === 'split-random' ? (
+      {usesSquads(tournament.pairingMode) ? (
         <p className="mt-3 text-sm text-muted">
           Đội 1: {people.filter((person) => person.name.trim() && person.squad === 1).length} người · Đội 2:{' '}
-          {people.filter((person) => person.name.trim() && person.squad === 2).length} người. Mỗi đôi trên sân gồm một người mỗi đội. Hai đội cần bằng số người, mỗi đội ít nhất 2 người.
+          {people.filter((person) => person.name.trim() && person.squad === 2).length} người.{' '}
+          {tournament.pairingMode === 'split-all'
+            ? 'Mỗi người được ghép ít nhất một lần với từng người ở đội còn lại.'
+            : 'Mỗi đôi trên sân gồm một người mỗi đội.'}{' '}
+          Hai đội cần bằng số người, mỗi đội ít nhất 2 người.
         </p>
       ) : null}
       {tournament.pairingMode === 'fixed' ? (
